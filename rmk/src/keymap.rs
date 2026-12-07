@@ -1,5 +1,8 @@
 use core::cell::RefCell;
 
+#[cfg(feature = "k04_standalone_timeout_14")]
+use rmk_types::action::Action;
+
 use embassy_time::Duration;
 use rmk_types::action::{EncoderAction, KeyAction, TouchAction, TouchGesture};
 use rmk_types::fork::Fork;
@@ -179,6 +182,9 @@ pub(crate) fn fill_vec<T: Default + Clone, const N: usize>(vector: &mut heapless
 /// All const generic parameters are erased at construction time.
 pub struct KeyMap<'a> {
     inner: RefCell<KeyMapInner<'a>>,
+    // Auto-owned layer and whether a resolved action changed its ownership.
+    #[cfg(feature = "k04_standalone_timeout_14")]
+    k04_auto_layer_mo: core::cell::Cell<Option<(u8, bool)>>,
 }
 
 struct KeyMapInner<'a> {
@@ -604,6 +610,8 @@ impl<'a> KeyMap<'a> {
                 #[cfg(feature = "host_lock")]
                 matrix_state: MatrixState::new(ROW, COL),
             }),
+            #[cfg(feature = "k04_standalone_timeout_14")]
+            k04_auto_layer_mo: core::cell::Cell::new(None),
         }
     }
 
@@ -774,6 +782,44 @@ impl<'a> KeyMap<'a> {
         self.inner.borrow_mut().activate_layer(layer_num);
     }
 
+    // The pointing processor arms only its own layer while deactivate-on-key
+    // is enabled. A resolved MO runs synchronously here: ActionEvent delivery
+    // alone does not let the subscriber run before the next key is resolved.
+    #[cfg(feature = "k04_standalone_timeout_14")]
+    pub(crate) fn arm_k04_auto_layer_mo(&self, layer: Option<u8>) {
+        self.k04_auto_layer_mo.set(layer.map(|layer| (layer, false)));
+    }
+
+    #[cfg(feature = "k04_standalone_timeout_14")]
+    pub(crate) fn k04_auto_layer_mo_changed(&self) -> bool {
+        self.k04_auto_layer_mo.get().is_some_and(|(_, changed)| changed)
+    }
+
+    #[cfg(feature = "k04_standalone_timeout_14")]
+    pub(crate) fn process_k04_auto_layer_mo(&self, action: Action, pressed: bool) {
+        let Some((layer, false)) = self.k04_auto_layer_mo.get() else {
+            return;
+        };
+        let names_layer = match action {
+            Action::LayerOn(target)
+            | Action::LayerOnWithModifier(target, _)
+            | Action::LayerOff(target)
+            | Action::LayerToggle(target)
+            | Action::LayerToggleOnly(target)
+            | Action::OneShotLayer(target) => target == layer,
+            Action::TriLayerLower => matches!(layer, 1 | 3),
+            Action::TriLayerUpper => matches!(layer, 2 | 3),
+            _ => false,
+        };
+        if names_layer {
+            // Manual ownership wins, even before its queued ActionEvent arrives.
+            self.k04_auto_layer_mo.set(Some((layer, true)));
+        } else if pressed && matches!(action, Action::LayerOn(_) | Action::LayerOnWithModifier(_, _)) {
+            self.deactivate_layer_if_active(layer);
+            self.k04_auto_layer_mo.set(Some((layer, true)));
+        }
+    }
+
     pub(crate) fn deactivate_layer(&self, layer_num: u8) {
         self.inner.borrow_mut().deactivate_layer(layer_num);
     }
@@ -872,6 +918,8 @@ impl<'a> KeyMap<'a> {
                 inner.layer_state[next] = true;
             }
             inner.manual_layer_generation = inner.manual_layer_generation.wrapping_add(1);
+            #[cfg(feature = "k04_standalone_timeout_14")]
+            self.k04_auto_layer_mo.set(None);
             inner.update_tri_layer();
             return true;
         }

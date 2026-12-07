@@ -1586,6 +1586,9 @@ impl<'a> Keyboard<'a> {
             return;
         }
 
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        self.keymap.process_k04_auto_layer_mo(action, event.pressed);
+
         publish_event_async(ActionEvent {
             action,
             keyboard_event: event,

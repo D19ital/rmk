@@ -1181,6 +1181,8 @@ impl<'a> QubePointingModeProcessor<'a> {
     }
 
     async fn on_peripheral_settings_event(&mut self, event: PeripheralSettingsEvent) {
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        self.sync_k04_auto_layer_mo();
         let old_settings = self.settings;
         let old_overrides = self.sides.map(|side| side.mode_key.mode_override());
         let old_modes = [self.mode_for_side(0), self.mode_for_side(1)];
@@ -1205,9 +1207,13 @@ impl<'a> QubePointingModeProcessor<'a> {
             }
         }
         self.reevaluate_auto_layer();
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        self.arm_k04_auto_layer_mo();
     }
 
     async fn on_keyboard_event(&mut self, event: KeyboardEvent) {
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        self.sync_k04_auto_layer_mo();
         if self.active_auto_layer == QUBE_AUTO_LAYER_NONE {
             return;
         }
@@ -1230,6 +1236,8 @@ impl<'a> QubePointingModeProcessor<'a> {
     }
 
     async fn on_layer_change_event(&mut self, _event: LayerChangeEvent) {
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        self.sync_k04_auto_layer_mo();
         #[cfg(feature = "ergohaven_layer_cycling")]
         self.sync_manual_layer_generation();
         // Something else switched the auto layer off (`TO`, an expiring `OSL`, ...),
@@ -1237,15 +1245,20 @@ impl<'a> QubePointingModeProcessor<'a> {
         // timeout keeps tracking the layer exactly as before.
         if self.auto_layer_self_activated && !self.keymap.is_layer_active(self.active_auto_layer) {
             self.auto_layer_self_activated = false;
+            #[cfg(feature = "k04_standalone_timeout_14")]
+            self.arm_k04_auto_layer_mo();
         }
     }
 
     async fn on_action_event(&mut self, event: ActionEvent) {
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        self.sync_k04_auto_layer_mo();
         #[cfg(feature = "ergohaven_layer_cycling")]
         self.sync_manual_layer_generation();
         // A layer key naming the auto layer hands it to the user, even when the
         // layer never reads as off (`MO` over it, `TO` re-enabling it at once).
-        // `ActionEvent`s arrive in order, so this lands before the next keypress.
+        // Standalone additionally handles MO ownership synchronously in the
+        // keyboard: ordered ActionEvents alone do not serialize key resolution.
         let names_auto_layer = match event.action {
             Action::LayerOn(layer)
             | Action::LayerOnWithModifier(layer, _)
@@ -1260,6 +1273,8 @@ impl<'a> QubePointingModeProcessor<'a> {
         };
         if names_auto_layer {
             self.auto_layer_self_activated = false;
+            #[cfg(feature = "k04_standalone_timeout_14")]
+            self.arm_k04_auto_layer_mo();
         }
 
         if event.keyboard_event.pressed
@@ -1443,6 +1458,8 @@ impl<'a> QubePointingModeProcessor<'a> {
     }
 
     async fn poll(&mut self) {
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        self.sync_k04_auto_layer_mo();
         #[cfg(feature = "ergohaven_layer_cycling")]
         self.sync_manual_layer_generation();
         let mut released = false;
@@ -1574,6 +1591,8 @@ impl<'a> QubePointingModeProcessor<'a> {
     }
 
     fn sync_auto_layer_for_motion(&mut self, mode: QubePointingMode, source: QubePointingSource, x: i16, y: i16) {
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        self.sync_k04_auto_layer_mo();
         #[cfg(feature = "ergohaven_layer_cycling")]
         self.sync_manual_layer_generation();
         if self.sticky_keeps_auto_layer_access() {
@@ -1617,6 +1636,27 @@ impl<'a> QubePointingModeProcessor<'a> {
         self.active_auto_layer = layer;
         self.auto_layer_held_keys.clear();
         self.auto_layer_self_activated = self.keymap.activate_layer_if_inactive(layer);
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        self.arm_k04_auto_layer_mo();
+    }
+
+    #[cfg(feature = "k04_standalone_timeout_14")]
+    fn arm_k04_auto_layer_mo(&self) {
+        self.keymap.arm_k04_auto_layer_mo(
+            (self.auto_layer_self_activated && self.settings.deactivate_auto_layer_on_key())
+                .then_some(self.active_auto_layer),
+        );
+    }
+
+    #[cfg(feature = "k04_standalone_timeout_14")]
+    fn sync_k04_auto_layer_mo(&mut self) {
+        if self.keymap.k04_auto_layer_mo_changed() {
+            self.auto_layer_self_activated = false;
+            if !self.keymap.is_layer_active(self.active_auto_layer) {
+                self.deactivate_auto_layer();
+            }
+            self.keymap.arm_k04_auto_layer_mo(None);
+        }
     }
 
     #[cfg(feature = "ergohaven_layer_cycling")]
@@ -1630,6 +1670,8 @@ impl<'a> QubePointingModeProcessor<'a> {
     }
 
     fn deactivate_auto_layer(&mut self) {
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        self.keymap.arm_k04_auto_layer_mo(None);
         let previous = self.active_auto_layer;
         let owned = self.auto_layer_self_activated;
         self.active_auto_layer = QUBE_AUTO_LAYER_NONE;
@@ -3238,6 +3280,257 @@ mod tests {
                 key(&mut processor, 29, true).await;
                 key(&mut processor, 29, false).await;
                 assert_modes(&processor, [QubePointingMode::Scroll; 2]);
+            });
+        }
+
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        fn k04_mo_sequence(target: u8, transparent: bool, enabled: bool, tap_hold: bool) {
+            use crate::channel::USB_REPORT_CHANNEL;
+            use crate::event::{AsyncEventPublisher, AsyncPublishableEvent};
+            use crate::keyboard::Keyboard;
+            use crate::processor::PollingProcessor;
+            use embassy_futures::join::join;
+            use embassy_futures::select::{Either, select};
+            use embassy_time::with_timeout;
+            use rmk_types::connection::UsbState;
+
+            assert!(crate::ACTION_EVENT_SUB_SIZE >= 2, "requires actual K04 TOML");
+            block_on(async {
+                let mut layers = [[[KeyAction::Transparent; 2]]; 6];
+                let mo = if tap_hold {
+                    if target == 2 {
+                        crate::lt!(2, Space)
+                    } else {
+                        crate::lt!(5, Space)
+                    }
+                } else {
+                    KeyAction::Single(Action::LayerOn(target))
+                };
+                layers[0][0] = [mo, k!(D)];
+                layers[2][0][1] = k!(B);
+                layers[5][0][1] = k!(A);
+                layers[4][0] = [if transparent { KeyAction::Transparent } else { mo }, k!(Kc4)];
+                let mut data = KeymapData::<1, 2, 6>::new(layers);
+                let mut behavior = BehaviorConfig::default();
+                let positional = PositionalConfig::<1, 2>::default();
+                let keymap = KeyMap::new(&mut data, &mut behavior, &positional).await;
+                let mut keyboard = Keyboard::new(&keymap);
+                let mut processor = QubePointingModeProcessor::new(&keymap);
+                let mut settings = packet(0, if enabled { 0x8f } else { 0x0f }, 0);
+                settings.0[1] = 4 << 4;
+                processor.on_peripheral_settings_event(settings).await;
+                processor.sync_auto_layer_for_motion(QubePointingMode::Normal, TEST_BALL_SOURCE, 32, 0);
+                assert!(keymap.is_layer_active(4));
+                crate::state::set_usb_state(UsbState::Configured);
+                USB_REPORT_CHANNEL.clear();
+                let sender = KeyboardEvent::publisher_async().unwrap();
+                sender.clear();
+                let mut actions = ActionEvent::subscriber();
+                let expected = Action::Key(KeyCode::Hid(if target == 5 {
+                    HidKeyCode::A
+                } else if enabled {
+                    HidKeyCode::B
+                } else {
+                    HidKeyCode::Kc4
+                }));
+                let scenario = async {
+                    Timer::after_millis(1).await;
+                    // Direct MO + next key are both ready before either worker runs.
+                    // LT instead resolves its actual hold through the keyboard timer.
+                    sender.publish_async(KeyboardEvent::key(0, 0, true)).await;
+                    if tap_hold {
+                        Timer::after_millis(600).await;
+                    }
+                    sender.publish_async(KeyboardEvent::key(0, 1, true)).await;
+                    let mo = with_timeout(Duration::from_millis(100), actions.next_event())
+                        .await
+                        .unwrap();
+                    assert_eq!(mo.action, Action::LayerOn(target));
+                    let first = with_timeout(Duration::from_millis(100), actions.next_event())
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        first.action, expected,
+                        "wrong FIRST key after MO({target}), transparent={transparent}, enabled={enabled}, LT={tap_hold}"
+                    );
+                    assert_eq!(
+                        keymap.is_layer_active(4),
+                        !enabled,
+                        "MO itself must remove only auto-owned layer"
+                    );
+                    // Release MO before the held ordinary key: release must retain
+                    // its press-time binding even though the resolved layer is gone.
+                    sender.publish_async(KeyboardEvent::key(0, 0, false)).await;
+                    sender.publish_async(KeyboardEvent::key(0, 1, false)).await;
+                    let mo_release = with_timeout(Duration::from_millis(100), actions.next_event())
+                        .await
+                        .unwrap();
+                    assert_eq!(mo_release.action, Action::LayerOn(target));
+                    assert!(!mo_release.keyboard_event.pressed);
+                    let release = with_timeout(Duration::from_millis(100), actions.next_event())
+                        .await
+                        .unwrap();
+                    assert_eq!(release.action, expected, "held key release must use cached action");
+                    assert!(!release.keyboard_event.pressed);
+                    Timer::after_millis(2).await;
+                    assert_eq!(keymap.active_layer(), if enabled { 0 } else { 4 });
+                    // No new motion: neither key release nor timer tick reactivates.
+                    Timer::after_millis(60).await;
+                    assert_eq!(keymap.active_layer(), if enabled { 0 } else { 4 });
+                };
+                assert!(matches!(
+                    select(join(keyboard.run(), processor.polling_loop()), scenario).await,
+                    Either::Second(())
+                ));
+                if enabled {
+                    assert_eq!(processor.active_auto_layer, QUBE_AUTO_LAYER_NONE);
+                }
+            });
+        }
+
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        #[test]
+        fn k04_mo_other_layer_first_key_uses_new_layer_without_scheduler_gap() {
+            for target in [2, 5] {
+                for transparent in [false, true] {
+                    k04_mo_sequence(target, transparent, true, false);
+                }
+            }
+        }
+
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        #[test]
+        fn k04_mo_option_off_preserves_auto_layer_and_cached_releases() {
+            for target in [2, 5] {
+                for transparent in [false, true] {
+                    k04_mo_sequence(target, transparent, false, false);
+                }
+            }
+        }
+
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        #[test]
+        fn k04_mo_resolved_layer_tap_hold_deactivates_before_next_key() {
+            for target in [2, 5] {
+                for transparent in [false, true] {
+                    k04_mo_sequence(target, transparent, true, true);
+                }
+            }
+        }
+
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        #[test]
+        fn k04_mo_same_layer_ownership_precedes_expired_poll() {
+            use crate::keyboard::Keyboard;
+            block_on(async {
+                let mut data = KeymapData::<1, 1, 6>::new([[[KeyAction::Single(Action::LayerOn(4))]]; 6]);
+                let mut behavior = BehaviorConfig::default();
+                let positional = PositionalConfig::<1, 1>::default();
+                let keymap = KeyMap::new(&mut data, &mut behavior, &positional).await;
+                let mut keyboard = Keyboard::new(&keymap);
+                let mut processor = QubePointingModeProcessor::new(&keymap);
+                let mut settings = packet(0, 0x8f, 0);
+                settings.0[1] = 4 << 4;
+                processor.on_peripheral_settings_event(settings).await;
+                processor.sync_auto_layer_for_motion(QubePointingMode::Normal, TEST_BALL_SOURCE, 32, 0);
+                keyboard.process_inner(KeyboardEvent::key(0, 0, true)).await;
+                processor.last_auto_motion_ms = now_ms_u32().wrapping_sub(4000);
+                // Poll is allowed to win the select over pending ActionEvents.
+                processor.poll().await;
+                assert!(
+                    keymap.is_layer_active(4),
+                    "MO(4) must own layer before delayed action delivery"
+                );
+            });
+        }
+
+        #[cfg(all(feature = "k04_standalone_timeout_14", feature = "ergohaven_layer_cycling"))]
+        #[test]
+        fn k04_mo_other_after_manual_cycle_keeps_manual_auto_layer() {
+            use crate::keyboard::Keyboard;
+            block_on(async {
+                let mut data = KeymapData::<1, 1, 6>::new([[[KeyAction::Single(Action::LayerOn(2))]]; 6]);
+                let mut behavior = BehaviorConfig::default();
+                let positional = PositionalConfig::<1, 1>::default();
+                let keymap = KeyMap::new(&mut data, &mut behavior, &positional).await;
+                let mut keyboard = Keyboard::new(&keymap);
+                let mut processor = QubePointingModeProcessor::new(&keymap);
+                let mut settings = packet(0, 0x8f, 0);
+                settings.0[1] = 4 << 4;
+                processor.on_peripheral_settings_event(settings).await;
+                processor.sync_auto_layer_for_motion(QubePointingMode::Normal, TEST_BALL_SOURCE, 32, 0);
+                keymap.activate_layer(5);
+                assert!(keymap.cycle_layer(false, KeyboardEventSource::key_pos(0, 0)));
+                assert_eq!(keymap.active_layer(), 4);
+                keyboard.process_inner(KeyboardEvent::key(0, 0, true)).await;
+                assert!(keymap.is_layer_active(4), "MO must not remove manually selected layer");
+            });
+        }
+
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        #[test]
+        fn k04_mo_other_after_external_off_keeps_manual_reactivation() {
+            use crate::keyboard::Keyboard;
+            block_on(async {
+                let mut data = KeymapData::<1, 1, 6>::new([[[KeyAction::Single(Action::LayerOn(2))]]; 6]);
+                let mut behavior = BehaviorConfig::default();
+                let positional = PositionalConfig::<1, 1>::default();
+                let keymap = KeyMap::new(&mut data, &mut behavior, &positional).await;
+                let mut keyboard = Keyboard::new(&keymap);
+                let mut processor = QubePointingModeProcessor::new(&keymap);
+                let mut settings = packet(0, 0x8f, 0);
+                settings.0[1] = 4 << 4;
+                processor.on_peripheral_settings_event(settings).await;
+                processor.sync_auto_layer_for_motion(QubePointingMode::Normal, TEST_BALL_SOURCE, 32, 0);
+                keymap.deactivate_layer(4);
+                processor.on_layer_change_event(LayerChangeEvent(0)).await;
+                keymap.activate_layer(4);
+                keyboard.process_inner(KeyboardEvent::key(0, 0, true)).await;
+                assert!(
+                    keymap.is_layer_active(4),
+                    "MO must preserve externally reactivated manual layer"
+                );
+            });
+        }
+
+        #[cfg(feature = "k04_standalone_timeout_14")]
+        #[test]
+        fn k04_mo_press_release_without_typing_does_not_restore_auto_layer() {
+            use crate::event::EventSubscriber;
+            use crate::keyboard::Keyboard;
+            block_on(async {
+                for target in [2, 5] {
+                    for transparent in [false, true] {
+                        let mo = KeyAction::Single(Action::LayerOn(target));
+                        let mut layers = [[[KeyAction::Transparent]]; 6];
+                        layers[0][0][0] = mo;
+                        if !transparent {
+                            layers[4][0][0] = mo;
+                        }
+                        let mut data = KeymapData::<1, 1, 6>::new(layers);
+                        let mut behavior = BehaviorConfig::default();
+                        let positional = PositionalConfig::<1, 1>::default();
+                        let keymap = KeyMap::new(&mut data, &mut behavior, &positional).await;
+                        let mut keyboard = Keyboard::new(&keymap);
+                        let mut processor = QubePointingModeProcessor::new(&keymap);
+                        let mut settings = packet(0, 0x8f, 0);
+                        settings.0[1] = 4 << 4;
+                        processor.on_peripheral_settings_event(settings).await;
+                        processor.sync_auto_layer_for_motion(QubePointingMode::Normal, TEST_BALL_SOURCE, 32, 0);
+                        let mut actions = ActionEvent::subscriber();
+                        for pressed in [true, false] {
+                            keyboard.process_inner(KeyboardEvent::key(0, 0, pressed)).await;
+                            // Inspect before delivering the queued ActionEvent.
+                            assert!(!keymap.is_layer_active(4));
+                            assert_eq!(keymap.active_layer(), if pressed { target } else { 0 });
+                            let action = actions.next_event().await;
+                            assert_eq!(action.action, Action::LayerOn(target));
+                            processor.on_action_event(action).await;
+                        }
+                        processor.poll().await;
+                        assert_eq!(keymap.active_layer(), 0);
+                    }
+                }
             });
         }
 
