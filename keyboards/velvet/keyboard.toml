@@ -117,32 +117,9 @@ col_offset = 0
 row_pins = ["P0_30", "P0_10", "P0_09", "P0_24"]
 col_pins = ["P0_02", "P1_13", "P0_28", "P0_03", "P1_10", "P1_11"]
 
-# Optional PMW3610 on the right central half. Its pins do not overlap the matrix.
-# On a key-only Velvet the pulled-up motion line leaves this device inactive.
-[[split.central.input_device.pmw3610]]
-name = "trackball0"
-spi.instance = "bitbang0"
-spi.sck = "P0_08"
-spi.mosi = "P0_17"
-spi.miso = "P0_17"
-spi.cs = "P0_13"
-motion = "P0_15"
-cpi = 1000
-# The glossy ball needs the PMW3610 shutter-based tracking mode; without it,
-# idle micro-motion can keep the auto Mouse layer active.
-smart_mode = true
-report_hz = 125
-swap_xy = true
-invert_x = true
-invert_y = true
-
-# The generic RMK runner owns activation and its exact deadline. Velvet
-# settings update this entry at runtime (enabled modes, layer and timeout).
-[[behavior.auto_mouse_layer]]
-device_id = 0
-target_layer = 4
-timeout = "500ms"
-threshold = 2
+# The optional right PMW3610 is registered in central.rs. Its pin/orientation
+# adapter uses common/trackball_runtime.rs; the shared pointing processor owns
+# modes and auto-layer/MO ownership. No generated duplicate sensor/runner.
 
 [rmk]
 split_peripherals_num = 1

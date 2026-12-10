@@ -615,8 +615,6 @@ dependencies = [
 [[package]]
 name = "defmt-rtt"
 version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0f73a4a4a91609e977ae3b7bd831ffa292edfd42ad140a3244a61d805b0e05e"
 dependencies = [
  "critical-section",
  "defmt 1.1.0",
@@ -1921,6 +1919,7 @@ dependencies = [
  "bt-hci",
  "byteorder",
  "cortex-m",
+ "defmt 1.1.0",
  "document-features",
  "embassy-crypto",
  "embassy-crypto-rustcrypto",
@@ -2618,6 +2617,7 @@ dependencies = [
  "embassy-executor",
  "embassy-futures",
  "embassy-nrf",
+ "embassy-sync",
  "embassy-time",
  "embassy-usb-driver",
  "json",

@@ -20,7 +20,7 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 use embassy_sync::watch::Watch;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use rmk_types::ble::BleState;
@@ -206,9 +206,9 @@ const HOST_DISCONNECT_EVENT_TIMEOUT_MS: u64 = 750;
 const HOST_SESSION_RELEASE_GRACE_MS: u64 = 100;
 const HOST_SESSION_RELEASE_SETTLE_MS: u64 = 100;
 const HOST_CONN_PARAM_UPDATE_TIMEOUT_SECS: u64 = 2;
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 const HOST_ACTIVE_CONN_PARAM_ATTEMPTS: u8 = 2;
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 const HOST_ACTIVE_CONN_PARAM_RETRY_MS: u64 = 100;
 #[cfg(feature = "host_fixed_15ms")]
 const HOST_FIXED_CONN_PARAM_ATTEMPTS: u8 = 3;
@@ -230,11 +230,11 @@ const MOUSE_CONTROL_INTERVAL: Duration = Duration::from_micros(7_500);
     )
 ))]
 const MOUSE_CONTROL_INTERVAL: Duration = Duration::from_millis(15);
-#[cfg(not(feature = "host_first_split_wake"))]
+#[cfg(not(feature = "standalone_ble_policy"))]
 const HOST_IDLE_MAX_LATENCY: u16 = 30;
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 const HOST_IDLE_MAX_LATENCY: u16 = 4;
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 const HOST_LOW_DUTY_EFFECTIVE_INTERVAL_US: u64 = 150_000;
 const HOST_INTERACTIVE_MAX_LATENCY: u16 = 0;
 const VIAL_LINK_IDLE_TIMEOUT_SECS: u64 = 30;
@@ -254,18 +254,18 @@ static HOST_BLE_ACTIVITY: Signal<crate::RawMutex, ()> = Signal::new();
 static HOST_POWER_CONFIG_CHANGED: Signal<crate::RawMutex, ()> = Signal::new();
 
 /// Latched cross-link ordering state for an opt-in keyboard-wide wake.
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 static HOST_WAKE_ORDER_GATE: Watch<crate::RawMutex, HostWakeOrderGate, CONNECTIONS_MAX> =
     Watch::new_with(HostWakeOrderGate::Open);
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HostWakeOrderGate {
     Open,
     Pending,
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HostWakeOrderEvent {
     HostEnteredIdle,
@@ -273,7 +273,7 @@ enum HostWakeOrderEvent {
     SessionEnded,
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 const fn next_host_wake_order_gate(_current: HostWakeOrderGate, event: HostWakeOrderEvent) -> HostWakeOrderGate {
     match event {
         HostWakeOrderEvent::HostEnteredIdle => HostWakeOrderGate::Pending,
@@ -281,7 +281,7 @@ const fn next_host_wake_order_gate(_current: HostWakeOrderGate, event: HostWakeO
     }
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 fn set_host_wake_order_gate_on<const N: usize>(
     gate: &Watch<crate::RawMutex, HostWakeOrderGate, N>,
     event: HostWakeOrderEvent,
@@ -290,12 +290,12 @@ fn set_host_wake_order_gate_on<const N: usize>(
     gate.sender().send(next_host_wake_order_gate(current, event));
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 pub(crate) fn host_wake_order_gate() -> HostWakeOrderGate {
     HOST_WAKE_ORDER_GATE.try_get().unwrap_or(HostWakeOrderGate::Open)
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 async fn wait_for_host_wake_order_gate_on<const N: usize>(gate: &Watch<crate::RawMutex, HostWakeOrderGate, N>) {
     let Some(mut receiver) = gate.receiver() else {
         // Capacity is sized for every possible connection. Fail open if a
@@ -306,19 +306,19 @@ async fn wait_for_host_wake_order_gate_on<const N: usize>(gate: &Watch<crate::Ra
     receiver.get_and(|state| *state == HostWakeOrderGate::Open).await;
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 pub(crate) async fn wait_for_host_wake_order_gate() {
     wait_for_host_wake_order_gate_on(&HOST_WAKE_ORDER_GATE).await;
 }
 
 /// Opens the gate when a host-power task is cancelled or leaves its session.
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 struct HostWakeOrderSession<'a, const N: usize> {
     gate: &'a Watch<crate::RawMutex, HostWakeOrderGate, N>,
     pending: bool,
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 impl<'a, const N: usize> HostWakeOrderSession<'a, N> {
     fn new_on(gate: &'a Watch<crate::RawMutex, HostWakeOrderGate, N>) -> Self {
         set_host_wake_order_gate_on(gate, HostWakeOrderEvent::SessionEnded);
@@ -342,14 +342,14 @@ impl<'a, const N: usize> HostWakeOrderSession<'a, N> {
     }
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 impl HostWakeOrderSession<'static, CONNECTIONS_MAX> {
     fn new() -> Self {
         Self::new_on(&HOST_WAKE_ORDER_GATE)
     }
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 impl<const N: usize> Drop for HostWakeOrderSession<'_, N> {
     fn drop(&mut self) {
         if self.pending {
@@ -836,7 +836,7 @@ async fn run_ble_keyboard<
                             }
                             resuming_from_sleep = true;
                         }
-                        #[cfg(feature = "host_first_split_wake")]
+                        #[cfg(feature = "standalone_ble_policy")]
                         Either::First(BleKeyboardExit::ConnectionParamsStalled) => {
                             error!(
                                 "BLE active connection parameters were not restored, disconnecting for a fail-closed reconnect"
@@ -1005,6 +1005,8 @@ async fn gatt_events_task<C: Controller + ControllerCmdAsync<LeSetPhy>>(
     session_ready: &Signal<crate::RawMutex, ()>,
     local_hid_suspend: bool,
 ) -> Result<(), Error> {
+    #[cfg(feature = "central_rtt_diag")]
+    let _observed_host_session = crate::central_rtt_diag::HostSession::new(0, 0);
     let level = &server.battery_service.level;
     #[cfg(feature = "split")]
     let peripheral_levels = &server.peripheral_battery_services.levels;
@@ -1227,6 +1229,15 @@ async fn gatt_events_task<C: Controller + ControllerCmdAsync<LeSetPhy>>(
                     interval: conn_interval,
                     latency: peripheral_latency,
                 });
+                #[cfg(feature = "central_rtt_diag")]
+                {
+                    crate::central_rtt_diag::COUNTERS.host(conn_interval.as_micros() as u32, u32::from(peripheral_latency));
+                    crate::central_rtt_diag::host_wake::OBS.applied([
+                        conn_interval.as_micros() as u32,
+                        u32::from(peripheral_latency),
+                        supervision_timeout.as_micros() as u32,
+                    ]);
+                }
             }
             GattConnectionEvent::RequestConnectionParams(req) => {
                 info!(
@@ -1553,7 +1564,7 @@ enum BleKeyboardExit {
     Disconnected,
     IdleTimeout,
     HidWriteStalled,
-    #[cfg(feature = "host_first_split_wake")]
+    #[cfg(feature = "standalone_ble_policy")]
     ConnectionParamsStalled,
 }
 
@@ -1677,7 +1688,7 @@ async fn wait_for_vial_activity() {
     core::future::pending::<()>().await;
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 const fn host_input_requires_active_confirmation(idle_connection: bool, _vial_active: bool) -> bool {
     idle_connection
 }
@@ -1686,7 +1697,7 @@ fn host_power_transition_allowed(active_transport: Option<ConnectionType>) -> bo
     active_transport != Some(ConnectionType::Usb)
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 async fn set_conn_params<'a, 'b, C: Controller + ControllerCmdSync<LeReadLocalSupportedFeatures>, P: PacketPool>(
     stack: &Stack<'_, C, P>,
     conn: &GattConnection<'a, 'b, P>,
@@ -1747,7 +1758,24 @@ async fn set_conn_params<'a, 'b, C: Controller + ControllerCmdSync<LeReadLocalSu
             let mut params = host_connection_params(interval, max_latency);
             params.supervision_timeout = supervision_timeout;
             HOST_CONN_PARAMS_UPDATED.reset();
-            update_conn_params(stack, conn.raw(), &params).await;
+            #[cfg(feature = "central_rtt_diag")]
+            let observation = {
+                // Two distinct bootstrap preferences, not wake retries.
+                crate::central_rtt_diag::host_wake::OBS.attempt(0, 1);
+                crate::central_rtt_diag::host_wake::WakeRequest::new([
+                    params.min_connection_interval.as_micros() as u32,
+                    params.max_connection_interval.as_micros() as u32,
+                    u32::from(params.max_latency),
+                    params.supervision_timeout.as_micros() as u32,
+                    params.min_event_length.as_micros() as u32,
+                    params.max_event_length.as_micros() as u32,
+                ])
+            };
+            let submitted = update_conn_params(stack, conn.raw(), &params).await;
+            #[cfg(feature = "central_rtt_diag")]
+            observation.complete(submitted);
+            #[cfg(not(feature = "central_rtt_diag"))]
+            let _ = submitted;
 
             if request_index == 1 {
                 fast_applied = with_timeout(
@@ -1836,6 +1864,16 @@ async fn set_conn_params<'a, 'b, C: Controller + ControllerCmdSync<LeReadLocalSu
                     }
 
                     last_activity = Instant::now();
+                    #[cfg(feature = "central_rtt_diag")]
+                    crate::central_rtt_diag::host_wake::OBS.activity(
+                        idle_connection,
+                        vial_active,
+                        match crate::state::active_transport() {
+                            Some(ConnectionType::Usb) => 1,
+                            Some(ConnectionType::Ble) => 2,
+                            None => 0,
+                        },
+                    );
                     if host_input_requires_active_confirmation(idle_connection, vial_active) {
                         info!("Host BLE activity, restoring active connection parameters");
                         match request_confirmed_active_params(
@@ -1968,7 +2006,7 @@ async fn set_conn_params<'a, 'b, C: Controller + ControllerCmdSync<LeReadLocalSu
     core::future::pending::<BleKeyboardExit>().await
 }
 
-#[cfg(not(feature = "host_first_split_wake"))]
+#[cfg(not(feature = "standalone_ble_policy"))]
 async fn set_conn_params<'a, 'b, C: Controller + ControllerCmdSync<LeReadLocalSupportedFeatures>, P: PacketPool>(
     stack: &Stack<'_, C, P>,
     conn: &GattConnection<'a, 'b, P>,
@@ -2108,10 +2146,33 @@ async fn set_conn_params<'a, 'b, C: Controller + ControllerCmdSync<LeReadLocalSu
                     }
 
                     last_activity = Instant::now();
+                    #[cfg(feature = "central_rtt_diag")]
+                    crate::central_rtt_diag::host_wake::OBS.activity(
+                        idle_connection,
+                        vial_active,
+                        match crate::state::active_transport() {
+                            Some(ConnectionType::Usb) => 1,
+                            Some(ConnectionType::Ble) => 2,
+                            None => 0,
+                        },
+                    );
                     if idle_connection && !vial_active {
                         info!("Host BLE activity, restoring active connection parameters");
-                        update_conn_params(stack, conn.raw(), &host_active_connection_params(HOST_IDLE_MAX_LATENCY))
-                            .await;
+                        let params = host_active_connection_params(HOST_IDLE_MAX_LATENCY);
+                        #[cfg(feature = "central_rtt_diag")]
+                        let observation = crate::central_rtt_diag::host_wake::WakeRequest::new([
+                            params.min_connection_interval.as_micros() as u32,
+                            params.max_connection_interval.as_micros() as u32,
+                            u32::from(params.max_latency),
+                            params.supervision_timeout.as_micros() as u32,
+                            params.min_event_length.as_micros() as u32,
+                            params.max_event_length.as_micros() as u32,
+                        ]);
+                        let local_result = update_conn_params(stack, conn.raw(), &params).await;
+                        #[cfg(feature = "central_rtt_diag")]
+                        observation.complete(local_result);
+                        #[cfg(not(feature = "central_rtt_diag"))]
+                        let _ = local_result;
                     }
                     idle_connection = false;
                 }
@@ -2209,7 +2270,7 @@ fn host_connection_params(interval: Duration, max_latency: u16) -> RequestedConn
     }
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 fn host_low_duty_connection_params(active_interval: Duration) -> RequestedConnParams {
     let interval_us = active_interval.as_micros().max(1);
     let event_count = HOST_LOW_DUTY_EFFECTIVE_INTERVAL_US.saturating_add(interval_us - 1) / interval_us;
@@ -2240,7 +2301,7 @@ fn host_requires_apple_safe_fallback(applied: Option<HostConnParamsSnapshot>) ->
     applied.is_none_or(|snapshot| snapshot.interval > Duration::from_micros(7500))
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 fn host_interactive_target(applied_fast: Option<HostConnParamsSnapshot>) -> HostConnParamsSnapshot {
     HostConnParamsSnapshot {
         interval: if host_requires_apple_safe_fallback(applied_fast) {
@@ -2252,12 +2313,12 @@ fn host_interactive_target(applied_fast: Option<HostConnParamsSnapshot>) -> Host
     }
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 fn host_active_params_confirmed(target: HostConnParamsSnapshot, applied: HostConnParamsSnapshot) -> bool {
     applied.latency == HOST_INTERACTIVE_MAX_LATENCY && applied.interval <= target.interval
 }
 
-#[cfg(feature = "host_first_split_wake")]
+#[cfg(feature = "standalone_ble_policy")]
 async fn request_confirmed_active_params<
     'a,
     'b,
@@ -2272,6 +2333,8 @@ async fn request_confirmed_active_params<
     retry_ms: u64,
 ) -> Option<HostConnParamsSnapshot> {
     for attempt in 1..=attempts {
+        #[cfg(feature = "central_rtt_diag")]
+        crate::central_rtt_diag::host_wake::OBS.attempt(phase, attempt);
         info!(
             "[HOST_ACTIVE_V25] phase={} state=request interval_us={} latency={} attempt={}",
             phase,
@@ -2280,7 +2343,19 @@ async fn request_confirmed_active_params<
             attempt
         );
         HOST_CONN_PARAMS_UPDATED.reset();
-        let submitted = update_conn_params(stack, conn, &host_connection_params(target.interval, target.latency)).await;
+        let params = host_connection_params(target.interval, target.latency);
+        #[cfg(feature = "central_rtt_diag")]
+        let observation = crate::central_rtt_diag::host_wake::WakeRequest::new([
+            params.min_connection_interval.as_micros() as u32,
+            params.max_connection_interval.as_micros() as u32,
+            u32::from(params.max_latency),
+            params.supervision_timeout.as_micros() as u32,
+            params.min_event_length.as_micros() as u32,
+            params.max_event_length.as_micros() as u32,
+        ]);
+        let submitted = update_conn_params(stack, conn, &params).await;
+        #[cfg(feature = "central_rtt_diag")]
+        observation.complete(submitted);
 
         if submitted {
             match with_timeout(
@@ -2318,6 +2393,8 @@ async fn request_confirmed_active_params<
             latency: current.peripheral_latency,
         };
         if conn.is_connected() && host_active_params_confirmed(target, applied) {
+            #[cfg(feature = "central_rtt_diag")]
+            crate::central_rtt_diag::host_wake::OBS.confirmation(true);
             info!(
                 "[HOST_ACTIVE_V25] phase={} state=confirmed interval_us={} latency={} attempt={}",
                 phase,
@@ -2334,6 +2411,8 @@ async fn request_confirmed_active_params<
     }
 
     error!("[HOST_ACTIVE_V25] phase={} state=not_confirmed", phase);
+    #[cfg(feature = "central_rtt_diag")]
+    crate::central_rtt_diag::host_wake::OBS.confirmation(false);
     None
 }
 
@@ -2683,7 +2762,10 @@ where
             let queued = if let Some(report) = deferred_report.take() {
                 report
             } else {
-                BLE_REPORT_CHANNEL.receive().await
+                let queued = BLE_REPORT_CHANNEL.receive().await;
+                #[cfg(feature = "central_rtt_diag")]
+                queued.diagnostic_dequeue();
+                queued
             };
             let enqueued_at = queued.enqueued_at();
 
@@ -2733,6 +2815,8 @@ where
         // emitted in multiple HID-sized chunks.
         if deferred_report.is_none() {
             while let Ok(queued) = BLE_REPORT_CHANNEL.try_receive() {
+                #[cfg(feature = "central_rtt_diag")]
+                queued.diagnostic_dequeue();
                 let mergeable = mouse.can_merge_payload(queued.payload());
                 if mergeable {
                     let enqueued_at = queued.enqueued_at();
@@ -2751,6 +2835,8 @@ where
         let _ = chunk_diag;
         let report = crate::hid::Report::MouseReport(mouse_report);
         let has_residual = mouse.has_relative_motion();
+        #[cfg(feature = "central_rtt_diag")]
+        crate::central_rtt_diag::COUNTERS.backlog(merged_reports, has_residual, chunk_diag.residual_x, chunk_diag.residual_y);
         if has_residual {
             pending_mouse = Some(mouse);
         }
@@ -2806,12 +2892,18 @@ where
     #[cfg(feature = "rtt_diag")]
     let diag_started = Instant::now();
 
+    #[cfg(feature = "central_rtt_diag")]
+    let send_observer = crate::central_rtt_diag::SendGuard::new(
+        mouse_diag.map_or(0, |m| Instant::now().duration_since(m.oldest_enqueued_at).as_micros() as u32),
+        BLE_REPORT_CHANNEL.len());
     let result = if fail_closed {
         match with_timeout(Duration::from_secs(HID_WRITE_TIMEOUT_SECS), writer.write_report(report)).await {
             Ok(result) => result,
             Err(_) => {
                 #[cfg(feature = "rtt_diag")]
                 record_ble_hid_write_diag(report, diag_started, false, mouse_diag);
+                #[cfg(feature = "central_rtt_diag")]
+                send_observer.complete(false, report);
                 error!("Timed out sending BLE HID report");
                 return Err(BleKeyboardExit::HidWriteStalled);
             }
@@ -2822,6 +2914,8 @@ where
 
     #[cfg(feature = "rtt_diag")]
     record_ble_hid_write_diag(report, diag_started, result.is_ok(), mouse_diag);
+    #[cfg(feature = "central_rtt_diag")]
+    send_observer.complete(result.is_ok(), report);
 
     #[cfg(not(feature = "rtt_diag"))]
     let _ = mouse_diag;
@@ -3197,11 +3291,11 @@ mod tests {
     use std::sync::{Mutex, OnceLock};
 
     use embassy_futures::join::join;
-    #[cfg(feature = "host_first_split_wake")]
+    #[cfg(feature = "standalone_ble_policy")]
     use embassy_futures::join::join3;
     use embassy_futures::select::{Either, select};
     use embassy_sync::signal::Signal;
-    #[cfg(feature = "host_first_split_wake")]
+    #[cfg(feature = "standalone_ble_policy")]
     use embassy_sync::watch::Watch;
     use embassy_time::{Duration, Instant, Timer};
     use rmk_types::ble::{BleState, BleStatus};
@@ -3488,7 +3582,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "host_first_split_wake"))]
+    #[cfg(not(feature = "standalone_ble_policy"))]
     #[test]
     fn vial_interactive_connection_params_remove_only_slave_latency() {
         let idle = super::host_connection_params(Duration::from_micros(7500), super::HOST_IDLE_MAX_LATENCY);
@@ -3528,7 +3622,7 @@ mod tests {
         assert!(host_requires_apple_safe_fallback(None));
     }
 
-    #[cfg(feature = "host_first_split_wake")]
+    #[cfg(feature = "standalone_ble_policy")]
     #[test]
     fn interactive_target_uses_zero_latency_and_the_host_supported_interval() {
         use super::{HostConnParamsSnapshot, host_interactive_target};
@@ -3555,7 +3649,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "host_first_split_wake")]
+    #[cfg(feature = "standalone_ble_policy")]
     #[test]
     fn active_parameters_require_zero_latency_and_no_slower_interval() {
         use super::{HostConnParamsSnapshot, host_active_params_confirmed};
@@ -3581,7 +3675,7 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "host_first_split_wake")]
+    #[cfg(feature = "standalone_ble_policy")]
     #[test]
     fn host_input_reconfirms_idle_connection_even_while_vial_is_active() {
         assert!(super::host_input_requires_active_confirmation(true, true));
@@ -3589,7 +3683,7 @@ mod tests {
         assert!(!super::host_input_requires_active_confirmation(false, true));
     }
 
-    #[cfg(feature = "host_first_split_wake")]
+    #[cfg(feature = "standalone_ble_policy")]
     #[test]
     fn host_confirmation_and_session_end_open_wake_order_gate() {
         use super::{HostWakeOrderEvent, HostWakeOrderGate, HostWakeOrderSession, next_host_wake_order_gate};
@@ -3610,7 +3704,7 @@ mod tests {
         assert_eq!(gate.try_get(), Some(HostWakeOrderGate::Open));
     }
 
-    #[cfg(feature = "host_first_split_wake")]
+    #[cfg(feature = "standalone_ble_policy")]
     #[test]
     fn host_confirmation_releases_existing_and_late_split_waiters() {
         use super::{HostWakeOrderGate, wait_for_host_wake_order_gate_on};
@@ -3682,7 +3776,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "host_first_split_wake"))]
+    #[cfg(not(feature = "standalone_ble_policy"))]
     #[test]
     fn low_duty_connection_params_use_a_longer_interval() {
         let active = super::host_connection_params(Duration::from_micros(7500), super::HOST_IDLE_MAX_LATENCY);
@@ -3694,7 +3788,7 @@ mod tests {
         assert_eq!(low_duty.max_latency, active.max_latency);
     }
 
-    #[cfg(feature = "host_first_split_wake")]
+    #[cfg(feature = "standalone_ble_policy")]
     #[test]
     fn low_duty_connection_params_keep_active_anchor_and_150ms_cadence() {
         for (interval, expected_latency) in [(Duration::from_micros(7500), 19), (Duration::from_millis(15), 9)] {

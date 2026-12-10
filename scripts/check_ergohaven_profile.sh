@@ -610,7 +610,8 @@ ble = Path("rmk/src/ble/mod.rs").read_text(encoding="utf-8")
 split = Path("rmk/src/split/ble/central.rs").read_text(encoding="utf-8")
 assert 'production_v30g = ["production_v22", "fixed_mouse_pacing_15ms", "rmk/host_first_split_wake"]' in k04
 assert 'fixed_mouse_pacing_15ms = ["mouse_vector_preserve", "rmk/fixed_mouse_pacing_15ms"]' in k04
-assert 'host_first_split_wake = []' in rmk
+assert 'standalone_ble_policy = []' in rmk
+assert 'host_first_split_wake = ["standalone_ble_policy"]' in rmk
 assert 'production_v30g' not in rmk
 assert "adaptive_mouse_pacing" not in k04 + rmk
 # Standalone halves pass host-link power management and per-link split
@@ -624,8 +625,9 @@ assert ".with_split_link_profiles([#(#profiles),*])" in entry
 assert "pub const BLE_USE_2M_PHY: bool" in constants
 assert "crate::BLE_USE_2M_PHY" in ble
 assert "if crate::BLE_USE_2M_PHY {" in split
-assert '#[cfg(feature = "host_first_split_wake")]' in ble
-assert 'feature = "host_first_split_wake"' in split
+assert '#[cfg(feature = "standalone_ble_policy")]' in ble
+assert 'feature = "standalone_ble_policy"' in split
+assert 'feature = "host_first_split_wake"' not in ble + split
 PY
 
 rg -Fq 'usb_config.device_release = keyboard_config.device_release;' rmk/src/usb/mod.rs \

@@ -1,0 +1,4 @@
+[
+  {"type":"integer","title":"Auto layer threshold","qsid":339,"width":1,"min":0,"max":100},
+  {"type":"boolean","title":"Auto layer deactivate on key","qsid":335,"bit":0}
+]

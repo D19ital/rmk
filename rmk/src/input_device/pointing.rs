@@ -23,6 +23,28 @@ use crate::event::{
 use crate::hid::{MouseReport, Report};
 use crate::keymap::KeyMap;
 
+#[cfg(all(feature = "split", feature = "single_ball_runtime"))]
+#[path = "single_ball.rs"]
+mod single_ball;
+/// Canonical topology adapter values; this type carries no wire/storage format.
+#[cfg(feature = "split")]
+#[derive(Clone, Copy)]
+pub struct SingleBallSettings {
+    pub enabled: bool,
+    pub selected_mode: u8,
+    pub modes: [PointingMode; 4],
+    pub sticky: bool,
+    pub rotation: u8,
+    pub acceleration: bool,
+    pub auto_layer: u8,
+    pub auto_flags: u8,
+    pub timeout_ms: u32,
+    pub threshold: u8,
+    pub deactivate_on_key: bool,
+    pub mode_keys: [u8; 3],
+    pub layer_modes: [(u8, u8); 2],
+}
+
 pub const ALL_POINTING_DEVICES: u8 = 255;
 
 /// Motion data from the sensor
@@ -875,6 +897,8 @@ struct QubePointingSettings {
     /// Ball travel that arms the auto layer, 0..=100 over 0..=255 sensor
     /// counts; 0 switches on the first count as before.
     auto_layer_threshold: u8,
+    #[cfg(feature = "single_ball_runtime")]
+    timeout_ms_override: Option<u32>,
 }
 
 impl QubePointingSettings {
@@ -893,6 +917,8 @@ impl QubePointingSettings {
             auto_layer_timeout_index: QUBE_DEFAULT_AUTO_LAYER_TIMEOUT_INDEX,
             k04_extended: false,
             auto_layer_threshold: 0,
+            #[cfg(feature = "single_ball_runtime")]
+            timeout_ms_override: None,
         }
     }
 
@@ -965,6 +991,10 @@ impl QubePointingSettings {
     }
 
     fn auto_layer_timeout_ms(&self) -> u32 {
+        #[cfg(feature = "single_ball_runtime")]
+        if let Some(timeout) = self.timeout_ms_override {
+            return timeout;
+        }
         if self.k04_extended {
             let values: &[u32] = if cfg!(feature = "k04_standalone_timeout_14") {
                 &[
@@ -1156,6 +1186,8 @@ pub struct QubePointingModeProcessor<'a> {
     /// else switches it off, so a keypress never tears down a manually held layer.
     auto_layer_self_activated: bool,
     synchronous_layer_handoff: bool,
+    #[cfg(feature = "single_ball_runtime")]
+    single_ball: Option<single_ball::SingleBallRuntime<'a>>,
     #[cfg(feature = "ergohaven_layer_cycling")]
     manual_layer_generation: u32,
     /// Unique positions pressed during this auto-layer activation.
@@ -1174,6 +1206,8 @@ impl<'a> QubePointingModeProcessor<'a> {
             active_auto_layer: QUBE_AUTO_LAYER_NONE,
             auto_layer_self_activated: false,
             synchronous_layer_handoff: false,
+            #[cfg(feature = "single_ball_runtime")]
+            single_ball: None,
             #[cfg(feature = "ergohaven_layer_cycling")]
             manual_layer_generation: keymap.manual_layer_generation(),
             auto_layer_held_keys: heapless::Vec::new(),
@@ -1191,6 +1225,13 @@ impl<'a> QubePointingModeProcessor<'a> {
 
     async fn on_peripheral_settings_event(&mut self, event: PeripheralSettingsEvent) {
         self.sync_pointing_auto_layer_handoff();
+        #[cfg(feature = "single_ball_runtime")]
+        if let Some(runtime) = &self.single_ball {
+            if let Some(settings) = (runtime.decode)(&event.0) {
+                self.apply_single_ball_settings(settings);
+            }
+            return;
+        }
         let old_settings = self.settings;
         let old_overrides = self.sides.map(|side| side.mode_key.mode_override());
         let old_modes = [self.mode_for_side(0), self.mode_for_side(1)];
@@ -1242,6 +1283,10 @@ impl<'a> QubePointingModeProcessor<'a> {
     }
 
     async fn on_layer_change_event(&mut self, _event: LayerChangeEvent) {
+        #[cfg(feature = "single_ball_runtime")]
+        if self.single_ball.is_some() {
+            self.single_ball_layer(_event.0);
+        }
         self.sync_pointing_auto_layer_handoff();
         #[cfg(feature = "ergohaven_layer_cycling")]
         self.sync_manual_layer_generation();
@@ -1276,6 +1321,11 @@ impl<'a> QubePointingModeProcessor<'a> {
             self.deactivate_auto_layer();
         }
 
+        #[cfg(feature = "single_ball_runtime")]
+        if self.single_ball.is_some() {
+            self.single_ball_action(event);
+            return;
+        }
         let Action::User(id) = event.action else {
             return;
         };
@@ -1305,6 +1355,11 @@ impl<'a> QubePointingModeProcessor<'a> {
     }
 
     async fn on_pointing_event(&mut self, event: PointingEvent) {
+        #[cfg(feature = "single_ball_runtime")]
+        if self.single_ball.is_some() {
+            self.single_ball_motion(event).await;
+            return;
+        }
         let Some(source) = qube_pointing_source(event.device_id) else {
             return;
         };
@@ -1493,6 +1548,14 @@ impl<'a> QubePointingModeProcessor<'a> {
     }
 
     fn mode_for_side(&self, side: usize) -> QubePointingMode {
+        #[cfg(feature = "single_ball_runtime")]
+        if let Some(runtime) = &self.single_ball {
+            return self.sides[0]
+                .mode_key
+                .mode_override()
+                .or(runtime.layer_mode)
+                .unwrap_or(self.settings.mode[0]);
+        }
         self.sides[side]
             .mode_key
             .mode_override()
@@ -1560,6 +1623,10 @@ impl<'a> QubePointingModeProcessor<'a> {
     // replay, not indefinitely: poll still expires it after idle. A base key
     // alone never activates a layer, and manual layer changes always win.
     fn sticky_keeps_auto_layer_access(&self) -> bool {
+        #[cfg(feature = "single_ball_runtime")]
+        if self.single_ball.is_some() {
+            return false;
+        }
         self.auto_layer_self_activated
             && self.active_auto_layer != QUBE_AUTO_LAYER_NONE
             && self.keymap.is_layer_active(self.active_auto_layer)
@@ -1567,6 +1634,11 @@ impl<'a> QubePointingModeProcessor<'a> {
     }
 
     fn reevaluate_auto_layer(&mut self) {
+        #[cfg(feature = "single_ball_runtime")]
+        if self.single_ball.is_some() && !self.single_ball_auto_enabled(self.mode_for_side(0)) {
+            self.deactivate_auto_layer();
+            return;
+        }
         #[cfg(feature = "ergohaven_layer_cycling")]
         self.sync_manual_layer_generation();
         if self.active_auto_layer != QUBE_AUTO_LAYER_NONE
@@ -1590,7 +1662,14 @@ impl<'a> QubePointingModeProcessor<'a> {
         }
         // A latched mode survives idle independently of the layer. Actual
         // movement must restore access to its keys, even with Normal-only flags.
-        if !self.settings.auto_layer_enabled(mode) && self.sides[source.side].mode_key.latched.is_none() {
+        let has_access = self.settings.auto_layer_enabled(mode) || self.sides[source.side].mode_key.latched.is_some();
+        #[cfg(feature = "single_ball_runtime")]
+        let has_access = if self.single_ball.is_some() {
+            self.single_ball_auto_enabled(mode)
+        } else {
+            has_access
+        };
+        if !has_access {
             self.deactivate_auto_layer();
             return;
         }
@@ -2162,6 +2241,14 @@ fn compute_caret_taps(
 
     if count == 0 { None } else { Some((keycode, count)) }
 }
+
+#[cfg(all(test, feature = "split", feature = "single_ball_runtime"))]
+#[path = "single_ball_regression.rs"]
+mod single_ball_regression;
+#[cfg(all(test, feature = "split", feature = "single_ball_runtime"))]
+#[allow(unexpected_cfgs, dead_code)]
+#[path = "trackball_lifecycle_regression.rs"]
+mod trackball_lifecycle_regression;
 
 #[cfg(test)]
 mod tests {

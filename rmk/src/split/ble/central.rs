@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use bt_hci::cmd::le::LeSubrateRequest;
 use bt_hci::cmd::le::{LeReadLocalSupportedFeatures, LeSetPhy};
 use bt_hci::controller::{ControllerCmdAsync, ControllerCmdSync};
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 use embassy_futures::select::select4;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
@@ -21,7 +21,7 @@ use crate::ble::adv::Adv;
 use crate::ble::scan::{SPLIT_CENTRAL_SCAN_WINDOW, connect, scan_config, start_scan};
 use crate::ble::sleep::report_activity;
 use crate::ble::{CentralCmds, update_ble_phy, update_conn_params, wait_for_stack_started};
-#[cfg(all(not(feature = "subrating"), feature = "host_first_split_wake"))]
+#[cfg(all(not(feature = "subrating"), feature = "standalone_ble_policy"))]
 use crate::ble::{HostWakeOrderGate, host_wake_order_gate, wait_for_host_wake_order_gate};
 use crate::event::{
     EventSubscriber, SleepStateEvent, SplitConnectionState, SplitConnectionStateEvent, SubscribableEvent,
@@ -93,7 +93,7 @@ static LINK_POINTING_WAKE: [Signal<crate::RawMutex, ()>; u32::BITS as usize] =
 // A blocking mutex rather than an atomic bitset: ARMv6-M targets (rp2040
 // split examples) have no atomic read-modify-write.
 static RELAXED_POINTING_LINKS: BlockingMutex<crate::RawMutex, Cell<u32>> = BlockingMutex::new(Cell::new(0));
-#[cfg(any(test, all(not(feature = "subrating"), not(feature = "host_first_split_wake"))))]
+#[cfg(any(test, all(not(feature = "subrating"), not(feature = "standalone_ble_policy"))))]
 const POINTING_LINK_HOLD: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,7 +172,7 @@ fn split_link_profile(peripheral_id: usize) -> SplitLinkProfile {
     }
 }
 
-#[cfg(any(test, all(not(feature = "subrating"), not(feature = "host_first_split_wake"))))]
+#[cfg(any(test, all(not(feature = "subrating"), not(feature = "standalone_ble_policy"))))]
 fn pointing_link_hold_remaining(peripheral_id: usize, now_ms: u32) -> Duration {
     let last_ms = LINK_POINTING_ACTIVITY_MS[peripheral_id.min(31)].load(Ordering::Acquire);
     quiet_period_remaining(now_ms, last_ms, POINTING_LINK_HOLD)
@@ -180,7 +180,7 @@ fn pointing_link_hold_remaining(peripheral_id: usize, now_ms: u32) -> Duration {
 
 /// The cadence a link should run right now: its configured profile, with a
 /// pointing link relaxed to the keyboard cadence once its motion hold expires.
-#[cfg(any(test, all(not(feature = "subrating"), not(feature = "host_first_split_wake"))))]
+#[cfg(any(test, all(not(feature = "subrating"), not(feature = "standalone_ble_policy"))))]
 fn target_split_link_profile(peripheral_id: usize, now_ms: u32) -> SplitLinkProfile {
     match split_link_profile(peripheral_id) {
         SplitLinkProfile::Pointing if pointing_link_hold_remaining(peripheral_id, now_ms) > Duration::MIN => {
@@ -192,7 +192,7 @@ fn target_split_link_profile(peripheral_id: usize, now_ms: u32) -> SplitLinkProf
 
 /// Record that `applied` is now the live cadence of a link. A relaxed pointing
 /// link is restored by the next motion report instead of a timer.
-#[cfg(any(test, all(not(feature = "subrating"), not(feature = "host_first_split_wake"))))]
+#[cfg(any(test, all(not(feature = "subrating"), not(feature = "standalone_ble_policy"))))]
 fn set_applied_split_link_profile(peripheral_id: usize, applied: SplitLinkProfile) {
     let bit = bit_for_peri(peripheral_id);
     let relaxed =
@@ -746,12 +746,12 @@ fn sleeping_central_conn_param_for(profile: SplitLinkProfile, usb_powered: bool)
     // central can afford to listen every 15 ms while the halves sleep; a
     // battery central keeps 30 ms unless the host-first wake profile asks for
     // the short anchor on pointing links.
-    #[cfg(feature = "host_first_split_wake")]
+    #[cfg(feature = "standalone_ble_policy")]
     let battery = match profile {
         SplitLinkProfile::Keyboard => (30, 6),
         SplitLinkProfile::Pointing => (15, 13),
     };
-    #[cfg(not(feature = "host_first_split_wake"))]
+    #[cfg(not(feature = "standalone_ble_policy"))]
     let battery = {
         let _ = profile;
         (30, 6)
@@ -766,14 +766,14 @@ fn sleeping_central_conn_param_for(profile: SplitLinkProfile, usb_powered: bool)
     }
 }
 
-#[cfg(all(not(feature = "subrating"), feature = "host_first_split_wake"))]
+#[cfg(all(not(feature = "subrating"), feature = "standalone_ble_policy"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SplitWakeOrderAction {
     Proceed,
     WaitForHost,
 }
 
-#[cfg(all(not(feature = "subrating"), feature = "host_first_split_wake"))]
+#[cfg(all(not(feature = "subrating"), feature = "standalone_ble_policy"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SplitLinkUpdatePlan {
     None,
@@ -781,7 +781,7 @@ enum SplitLinkUpdatePlan {
     Active(SplitLinkProfile),
 }
 
-#[cfg(all(not(feature = "subrating"), feature = "host_first_split_wake"))]
+#[cfg(all(not(feature = "subrating"), feature = "standalone_ble_policy"))]
 const fn split_wake_order_action(
     profile: SplitLinkProfile,
     link_was_sleeping: bool,
@@ -797,7 +797,7 @@ const fn split_wake_order_action(
     }
 }
 
-#[cfg(all(not(feature = "subrating"), feature = "host_first_split_wake"))]
+#[cfg(all(not(feature = "subrating"), feature = "standalone_ble_policy"))]
 fn split_link_update_plan(
     applied_profile: SplitLinkProfile,
     applied_sleeping: bool,
@@ -999,7 +999,7 @@ async fn run_central_manager_task<
     // Without either of these features the follower sets the first parameters
     // itself, from the latched sleep state: an active request here would race
     // the sleep request of a link that reconnects while the keyboard sleeps.
-    #[cfg(any(feature = "subrating", feature = "host_first_split_wake"))]
+    #[cfg(any(feature = "subrating", feature = "standalone_ble_policy"))]
     {
         info!("Updating connection parameters for peripheral");
         update_conn_params(stack, conn, &active_central_conn_param(split_link_profile(id))).await;
@@ -1256,7 +1256,7 @@ async fn update_conn_params_on_sleep_change<
 /// Keep one split link synchronized with the keyboard-wide sleep manager.
 /// The manager outlives every connection; this follower is recreated with the
 /// link and owns only that link's connection parameters.
-#[cfg(all(not(feature = "subrating"), feature = "host_first_split_wake"))]
+#[cfg(all(not(feature = "subrating"), feature = "standalone_ble_policy"))]
 async fn update_conn_params_on_sleep_change<
     'b,
     's: 'b,
@@ -1354,7 +1354,7 @@ async fn update_conn_params_on_sleep_change<
 }
 
 /// Whether the live parameters of a link are exactly the requested tuple.
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 fn split_link_params_live(live: &ConnParams, params: &RequestedConnParams) -> bool {
     live.conn_interval == params.max_connection_interval
         && live.peripheral_latency == params.max_latency
@@ -1370,7 +1370,7 @@ fn split_link_params_live(live: &ConnParams, params: &RequestedConnParams) -> bo
 /// confirmation below would otherwise be satisfied by the pre-request value
 /// while the redundant procedure is still in flight, and a following update
 /// could overlap it. Any other match can only come from a completed procedure.
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 async fn apply_split_link_params<
     'b,
     's: 'b,
@@ -1420,14 +1420,14 @@ async fn apply_split_link_params<
 }
 
 /// Where one split link should be: asleep or awake, and on which cadence.
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SplitLinkTarget {
     sleeping: bool,
     profile: SplitLinkProfile,
 }
 
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 impl SplitLinkTarget {
     fn conn_params(self) -> RequestedConnParams {
         if self.sleeping {
@@ -1440,7 +1440,7 @@ impl SplitLinkTarget {
 
 /// The target of one link right now, from the latched sleep state and the
 /// link's configured profile and pointing hold.
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 fn split_link_target(peripheral_id: usize, sleeping: bool, now_ms: u32) -> SplitLinkTarget {
     let profile = if sleeping {
         split_link_profile(peripheral_id)
@@ -1454,19 +1454,19 @@ fn split_link_target(peripheral_id: usize, sleeping: bool, now_ms: u32) -> Split
 /// restored by the next motion report, so this must run even when reaching the
 /// target needed no update, e.g. a runtime Keyboard to Pointing switch whose
 /// hold has already expired.
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 fn note_split_link_target(peripheral_id: usize, target: SplitLinkTarget) {
     if !target.sleeping {
         set_applied_split_link_profile(peripheral_id, target.profile);
     }
 }
 
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 const SPLIT_LINK_RETRY_FIRST: Duration = Duration::from_secs(1);
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 const SPLIT_LINK_RETRY_MAX: Duration = Duration::from_secs(8);
 
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SplitLinkStep {
     /// The live parameters already serve the target.
@@ -1484,14 +1484,14 @@ enum SplitLinkStep {
 /// the previous `applied` and arms a backoff for that target; a different
 /// target is requested at once, so a transition cancelled by the next one
 /// never delays it.
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 #[derive(Default)]
 struct SplitLinkFollower {
     applied: Option<(SplitLinkTarget, RequestedConnParams)>,
     failed: Option<(SplitLinkTarget, Instant, u32)>,
 }
 
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 impl SplitLinkFollower {
     fn step(&mut self, target: SplitLinkTarget, now: Instant) -> SplitLinkStep {
         let params = target.conn_params();
@@ -1536,7 +1536,7 @@ impl SplitLinkFollower {
 /// with its pointing hold. The manager outlives every connection; this
 /// follower is recreated with the link, sets its first parameters from the
 /// latched sleep state and owns only that link's connection parameters.
-#[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+#[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
 async fn update_conn_params_on_sleep_change<
     'b,
     's: 'b,
@@ -2012,7 +2012,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+    #[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
     #[test]
     fn pointing_sleep_profile_is_unchanged_without_opt_in() {
         let params = sleeping_central_conn_param_for(SplitLinkProfile::Pointing, false);
@@ -2022,7 +2022,7 @@ mod tests {
         assert_eq!(params.max_latency, 6);
     }
 
-    #[cfg(all(not(feature = "subrating"), feature = "host_first_split_wake"))]
+    #[cfg(all(not(feature = "subrating"), feature = "standalone_ble_policy"))]
     #[test]
     fn sleeping_pointing_link_uses_15_ms_anchor_and_210ms_cadence() {
         let params = sleeping_central_conn_param_for(SplitLinkProfile::Pointing, false);
@@ -2037,7 +2037,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(not(feature = "subrating"), feature = "host_first_split_wake"))]
+    #[cfg(all(not(feature = "subrating"), feature = "standalone_ble_policy"))]
     #[test]
     fn pointing_wake_waits_only_while_host_gate_is_pending() {
         assert_eq!(
@@ -2054,7 +2054,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(not(feature = "subrating"), feature = "host_first_split_wake"))]
+    #[cfg(all(not(feature = "subrating"), feature = "standalone_ble_policy"))]
     #[test]
     fn wake_revalidation_drops_stale_active_target_after_resleep() {
         assert_eq!(
@@ -2067,7 +2067,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(not(feature = "subrating"), feature = "host_first_split_wake"))]
+    #[cfg(all(not(feature = "subrating"), feature = "standalone_ble_policy"))]
     #[test]
     fn wake_revalidation_uses_latest_runtime_profile() {
         assert_eq!(
@@ -2076,7 +2076,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(not(feature = "subrating"), not(feature = "host_first_split_wake")))]
+    #[cfg(all(not(feature = "subrating"), not(feature = "standalone_ble_policy")))]
     mod follower {
         use super::*;
 

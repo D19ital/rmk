@@ -126,6 +126,8 @@ pub(crate) mod mouse_chunk;
 pub mod processor;
 #[cfg(feature = "rtt_diag")]
 pub mod rtt_diag;
+#[cfg(feature = "central_rtt_diag")]
+pub mod central_rtt_diag;
 #[cfg(feature = "split")]
 pub mod split;
 pub mod state;

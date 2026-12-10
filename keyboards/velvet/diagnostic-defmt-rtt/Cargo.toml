@@ -1,0 +1,11 @@
+[package]
+name="defmt-rtt"
+version="1.2.0"
+edition="2021"
+license="MIT OR Apache-2.0"
+[features]
+disable-blocking-mode=[]
+whole-frame-drop=[]
+[dependencies]
+defmt="1"
+critical-section="1.2"

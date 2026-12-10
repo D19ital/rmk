@@ -16,11 +16,15 @@ protocol_rynk = ["rmk/ergohaven_rynk"]
 protocol_vial = ["rmk/vial", "rmk/host_lock"]
 vial_standalone = ["protocol_vial"]
 universal_mac_iso = ["rmk/universal_symbols_iso_bit1"]
+# Diagnostic only: no pacing, radio, sleep, sensor or settings policy changes.
+central_rtt_diag = ["rmk/central_rtt_diag", "defmt-rtt/whole-frame-drop"]
 
 [dependencies]
 rmk = { path = "../../rmk", default-features = false, features = [
     "usb_log",
     "storage",
+    "single_ball_runtime",
+    "standalone_ble_policy",
     "universal_symbols",
     "ergohaven_layer_cycling",
     "ergohaven_delayed_english",
@@ -30,6 +34,7 @@ rmk = { path = "../../rmk", default-features = false, features = [
     "adafruit_bl",
 ] }
 embassy-futures = "0.1"
+embassy-sync = "0.8"
 nrf-sdc = { git = "https://github.com/alexmoon/nrf-sdc", rev = "a0eafe07808e496fe9937add099bb4eec1a8ee17", features = [
     "defmt",
     "peripheral",
@@ -105,4 +110,8 @@ lto = "fat"
 # Prevent cargo from looking for a workspace above this directory
 [workspace]
 members = ["."]
+
+# Board-local opt-in backend, same locked version, normal implementation retained.
+[patch.crates-io]
+defmt-rtt = { path = "diagnostic-defmt-rtt" }
 

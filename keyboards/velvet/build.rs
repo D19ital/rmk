@@ -67,7 +67,16 @@ fn generate_vial_config() {
         Err(e) => println!("Cannot find vial.json {:?}: {}", p, e),
     };
 
-    let parsed = json::parse(&content).unwrap();
+    let mut parsed = json::parse(&content).unwrap();
+    println!("cargo:rerun-if-changed=../common/velvet_auto_layer_fields.json");
+    let fields = json::parse(include_str!("../common/velvet_auto_layer_fields.json")).unwrap();
+    let auto = parsed["settings"]
+        .members_mut()
+        .find(|group| group["name"] == "Auto layer")
+        .expect("Velvet auto-layer owner");
+    for field in fields.members() {
+        auto["fields"].push(field.clone()).unwrap();
+    }
     if env::var_os("CARGO_FEATURE_UNIVERSAL_MAC_ISO").is_some() {
         assert_eq!(
             parsed["layouts"]["labels"][0][0].as_str(),

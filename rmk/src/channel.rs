@@ -31,6 +31,8 @@ use crate::{REPORT_CHANNEL_SIZE, RawMutex};
 pub struct QueuedReport {
     payload: QueuedReportPayload,
     enqueued_at: Instant,
+    #[cfg(feature = "central_rtt_diag")]
+    inserted_at: Instant,
 }
 
 /// A relative mouse report kept at the event's native width until the active
@@ -53,10 +55,17 @@ pub(crate) enum QueuedReportPayload {
 }
 
 impl QueuedReport {
+    #[cfg(feature = "central_rtt_diag")]
+    pub(crate) fn diagnostic_dequeue(&self) {
+        crate::central_rtt_diag::COUNTERS.dequeue(
+            Instant::now().duration_since(self.inserted_at).as_micros() as u32);
+    }
     pub(crate) fn new(report: Report) -> Self {
         Self {
             payload: QueuedReportPayload::Hid(report),
             enqueued_at: Instant::now(),
+            #[cfg(feature = "central_rtt_diag")]
+            inserted_at: Instant::now(),
         }
     }
 
@@ -70,6 +79,8 @@ impl QueuedReport {
                 pan: i32::from(pan),
             }),
             enqueued_at: Instant::now(),
+            #[cfg(feature = "central_rtt_diag")]
+            inserted_at: Instant::now(),
         }
     }
 
@@ -167,18 +178,30 @@ pub(crate) async fn send_hid_mouse_report(buttons: u8, x: i16, y: i16, wheel: i1
 }
 
 async fn enqueue_hid_report(mut queued_report: QueuedReport, _diag_is_mouse: bool) {
+    // Canonical output boundary for both common single-ball HID reports and
+    // native-width Qube mouse events. Counts submissions, not filtered inputs.
+    #[cfg(feature = "central_rtt_diag")]
+    if _diag_is_mouse { crate::central_rtt_diag::COUNTERS.processor(); }
     let Some((transport, ch)) = report_destination() else {
         return;
     };
 
-    #[cfg(feature = "rtt_diag")]
+    #[cfg(any(feature = "rtt_diag", feature = "central_rtt_diag"))]
     let diag_started = Instant::now();
-    #[cfg(feature = "rtt_diag")]
+    #[cfg(any(feature = "rtt_diag", feature = "central_rtt_diag"))]
     let mut diag_full_retries = 0u32;
 
     loop {
+        #[cfg(feature = "central_rtt_diag")]
+        { queued_report.inserted_at = Instant::now(); }
         match ch.try_send(queued_report) {
             Ok(()) => {
+                #[cfg(feature = "central_rtt_diag")]
+                {
+                    crate::central_rtt_diag::COUNTERS.enqueue(ch.len(), diag_full_retries,
+                        Instant::now().duration_since(diag_started).as_micros() as u32, true);
+                    crate::central_rtt_diag::COUNTERS.route(matches!(transport, ConnectionType::Usb));
+                }
                 #[cfg(feature = "rtt_diag")]
                 if matches!(transport, ConnectionType::Ble) {
                     crate::rtt_diag::record_hid_enqueue(
@@ -193,7 +216,7 @@ async fn enqueue_hid_report(mut queued_report: QueuedReport, _diag_is_mouse: boo
             }
             Err(TrySendError::Full(r)) => {
                 queued_report = r;
-                #[cfg(feature = "rtt_diag")]
+                #[cfg(any(feature = "rtt_diag", feature = "central_rtt_diag"))]
                 {
                     diag_full_retries = diag_full_retries.saturating_add(1);
                 }
@@ -202,6 +225,9 @@ async fn enqueue_hid_report(mut queued_report: QueuedReport, _diag_is_mouse: boo
 
         poll_fn(|cx| ch.poll_ready_to_send(cx)).await;
         if crate::state::active_transport() != Some(transport) {
+            #[cfg(feature = "central_rtt_diag")]
+            crate::central_rtt_diag::COUNTERS.enqueue(ch.len(), diag_full_retries,
+                Instant::now().duration_since(diag_started).as_micros() as u32, false);
             #[cfg(feature = "rtt_diag")]
             if matches!(transport, ConnectionType::Ble) {
                 crate::rtt_diag::record_hid_enqueue(

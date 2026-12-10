@@ -26,8 +26,14 @@ default = ["defmt", "storage", "vial", "host_lock", "watchdog"]
 ## Enable low-rate RTT counters for transport latency diagnostics.
 rtt_diag = ["defmt"]
 
+## Velvet local RIGHT diagnostic: direct defmt only, keep usb_log/trouble-host log unchanged.
+central_rtt_diag = ["dep:defmt"]
+
 ## Pace merged mouse reports to the negotiated BLE HID slot.
 mouse_interval_control = []
+
+## Single-ball adapter over the shared K04 ownership runtime; storage-neutral.
+single_ball_runtime = []
 
 ## Split oversized relative motion into vector-preserving chunks while
 ## retaining BLE pacing from mouse_interval_control.
@@ -41,7 +47,9 @@ k04_standalone_timeout_14 = []
 
 ## Order pointing-split wake behind confirmed host-active parameters and use
 ## the field-validated low-duty host/split profiles.
-host_first_split_wake = []
+# Shared standalone host/split policy; the old name remains a compatibility alias.
+standalone_ble_policy = []
+host_first_split_wake = ["standalone_ble_policy"]
 
 ## Diagnostic control: keep the active host link at 15 ms / latency 0 so
 ## A/B builds cannot diverge through the 7.5 ms bootstrap timing race.

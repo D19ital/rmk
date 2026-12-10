@@ -248,17 +248,11 @@ fn generate_vial_config(vial_path: &Path) -> u16 {
             "250 ms", "500 ms", "750 ms", "1000 ms", "1250 ms", "1500 ms", "50 ms", "100 ms", "150 ms", "200 ms",
             "300 ms", "350 ms", "400 ms", "450 ms", "1750 ms", "2000 ms", "2250 ms", "2500 ms", "2750 ms", "3000 ms"
         ];
-        auto["fields"]
-            .push(json::object! {
-                "type": "integer", "title": "Auto layer threshold", "qsid": 339,
-                "width": 1, "min": 0, "max": 100
-            })
-            .unwrap();
-        auto["fields"]
-            .push(json::object! {
-                "type": "boolean", "title": "Auto layer deactivate on key", "qsid": 335, "bit": 0
-            })
-            .unwrap();
+        println!("cargo:rerun-if-changed=../common/velvet_auto_layer_fields.json");
+        let fields = json::parse(include_str!("../common/velvet_auto_layer_fields.json")).unwrap();
+        for field in fields.members() {
+            auto["fields"].push(field.clone()).unwrap();
+        }
     }
     let vial_cfg = json::stringify(parsed);
     let vial_cfg = if matches!(product_id, 0x0070 | 0x0044) && env::var_os("CARGO_FEATURE_QUBE").is_some() {
